@@ -37,6 +37,21 @@ def test_settings_parses_distinct_fallback_model() -> None:
     assert Settings.from_env(env).llm_fallback_model == "fallback"
 
 
+def test_settings_parses_ordered_fallback_models() -> None:
+    env = valid_env()
+    env["LLM_MODEL"] = "terra"
+    env["LLM_FALLBACK_MODEL"] = "sol, gpt-6.1-sol"
+    settings = Settings.from_env(env)
+    assert settings.llm_models == ("terra", "sol", "gpt-6.1-sol")
+
+
+def test_settings_rejects_duplicate_ordered_fallback_model() -> None:
+    env = valid_env()
+    env["LLM_FALLBACK_MODEL"] = "fallback,model"
+    with pytest.raises(ConfigError, match="LLM_FALLBACK_MODEL"):
+        Settings.from_env(env)
+
+
 def test_settings_rejects_duplicate_fallback_model() -> None:
     env = valid_env()
     env["LLM_FALLBACK_MODEL"] = env["LLM_MODEL"]

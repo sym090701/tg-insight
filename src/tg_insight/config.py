@@ -62,6 +62,12 @@ class Settings:
         return self.data_dir / "user"
 
     @property
+    def llm_models(self) -> tuple[str, ...]:
+        """Return the configured model order, including comma-separated fallbacks."""
+        fallbacks = _csv(self.llm_fallback_model or "")
+        return tuple(dict.fromkeys((self.llm_model, *fallbacks)))
+
+    @property
     def bot_session(self) -> Path:
         return self.data_dir / "bot"
 
@@ -148,7 +154,7 @@ class Settings:
                 or parsed.password
             ):
                 raise ConfigError("LLM_BASE_URL must be an HTTPS URL without credentials")
-        if self.llm_fallback_model == self.llm_model:
+        if len(self.llm_models) != 1 + len(_csv(self.llm_fallback_model or "")):
             raise ConfigError("LLM_FALLBACK_MODEL must differ from LLM_MODEL")
         limits = (
             ("BACKFILL_DAYS", self.backfill_days, 0, 3_650),

@@ -182,6 +182,29 @@ def test_completion_uses_fallback_only_for_temporary_primary_errors(monkeypatch)
     assert completions.models == ["primary", "fallback"]
 
 
+def test_completion_tries_ordered_fallback_models(monkeypatch) -> None:
+    completions = FallbackCompletions()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    llm = object.__new__(InsightLLM)
+    llm.client = client
+    llm.model = "terra"
+    llm.fallback_model = "sol, gpt-6.1-sol"
+    llm._request_slots = asyncio.Semaphore(1)
+    monkeypatch.setattr(llm_module, "_should_use_fallback", lambda exc: isinstance(exc, ConnectionError))
+
+    async def fail_until_last(*, model, messages, temperature):
+        completions.models.append(model)
+        if model != "gpt-6.1-sol":
+            raise ConnectionError("offline")
+        return "last response"
+
+    completions.create = fail_until_last
+    response = asyncio.run(llm._complete([], 0))
+
+    assert response == "last response"
+    assert completions.models == ["terra", "sol", "gpt-6.1-sol"]
+
+
 def test_summary_message_budget_keeps_newest_records_within_limit() -> None:
     messages = [
         replace(sample("x" * 900), message_id=index, sent_at=sample().sent_at + dt.timedelta(minutes=index))

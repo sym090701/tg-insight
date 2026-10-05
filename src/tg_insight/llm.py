@@ -69,7 +69,7 @@ class InsightLLM:
             max_retries=1,
         )
         self.model = model
-        self.fallback_model = fallback_model if fallback_model != model else None
+        self.fallback_model = fallback_model or None
         self._request_slots = asyncio.Semaphore(3)
         self.output_language = "zh"
 
@@ -78,7 +78,7 @@ class InsightLLM:
 
     async def _complete(self, messages: list[dict[str, str]], temperature: float):
         async with self._request_slots:
-            models = (self.model,) + ((self.fallback_model,) if self.fallback_model else ())
+            models = _model_sequence(self.model, self.fallback_model)
             started = time.monotonic()
             input_chars = sum(len(str(message.get("content", ""))) for message in messages)
             log.info(
@@ -115,7 +115,7 @@ class InsightLLM:
                     )
                     if index + 1 == len(models) or not _should_use_fallback(exc):
                         raise
-                    log.warning("Primary LLM model unavailable; using configured fallback model=%s", models[index + 1])
+                    log.warning("LLM model unavailable; trying next configured model=%s", models[index + 1])
         raise RuntimeError("LLM request did not select a model")
 
     async def query_terms(self, question: str) -> list[str]:
@@ -604,11 +604,17 @@ def _should_use_fallback(exc: Exception) -> bool:
     if not isinstance(exc, APIStatusError):
         return False
     # OpenAI-compatible gateways commonly report an unavailable model as 404
-    # (and some use 400 with a model_not_found payload). Try Terra in both cases.
+    # (and some use 400 with a model_not_found payload). Try the next model.
     if exc.status_code >= 500 or exc.status_code == 404:
         return True
     message = str(exc).casefold()
     return "model_not_found" in message or "not supported by any configured account" in message
+
+
+def _model_sequence(primary: str, fallback: str | None) -> tuple[str, ...]:
+    """Expand the configured primary/fallback values into a unique request order."""
+    values = (primary, *(fallback or "").split(","))
+    return tuple(dict.fromkeys(item.strip() for item in values if item.strip()))
 
 
 def _response_content_length(response: object) -> int:

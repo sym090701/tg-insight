@@ -868,6 +868,15 @@ class TelegramInsightService:
             "\n".join(f"- {source.name}" for source in self.sources.values())
             or "- 暂未选择"
         )
+        model_order = getattr(self.settings, "llm_models", ())
+        if not model_order:
+            model_order = tuple(
+                item.strip()
+                for item in (
+                    f"{self.settings.llm_model},{self.settings.llm_fallback_model or ''}"
+                ).split(",")
+                if item.strip()
+            )
         text = (
             f"已归档消息：{count}\n来源群组（{len(self.sources)}）：\n{names}\n"
             f"可选择群组：{len(self.available_sources)}\n"
@@ -878,12 +887,7 @@ class TelegramInsightService:
             f"自动签到：{enabled_checkins}/{len(checkins)} 个群已开启\n"
             f"重大事件提醒：{'开启' if alert_enabled else '关闭'}\n"
             f"话题订阅：{len(self._topic_subscriptions())} 个\n"
-            f"AI 模型：{self.settings.llm_model}"
-            + (
-                f"（备用：{self.settings.llm_fallback_model}）"
-                if self.settings.llm_fallback_model
-                else ""
-            )
+            f"AI 模型顺序：{' → '.join(model_order)}"
         )
         await _send_long(event, text)
 
@@ -2599,13 +2603,15 @@ class TelegramInsightService:
         return await self._checkin_ai_status_available() is False
 
     async def _checkin_ai_status_available(self) -> bool | None:
-        primary_model = getattr(self.settings, "llm_model", "")
-        if not primary_model:
-            return None
-        models = [primary_model]
-        fallback_model = getattr(self.settings, "llm_fallback_model", None)
-        if fallback_model:
-            models.append(fallback_model)
+        models = list(getattr(self.settings, "llm_models", ()))
+        if not models:
+            primary_model = getattr(self.settings, "llm_model", "")
+            if not primary_model:
+                return None
+            models = [primary_model]
+            fallback_model = getattr(self.settings, "llm_fallback_model", None)
+            if fallback_model:
+                models.extend(item.strip() for item in fallback_model.split(",") if item.strip())
         try:
             timeout = aiohttp.ClientTimeout(total=CHECKIN_SUGGESTION_STATUS_TIMEOUT_SECONDS)
             async with aiohttp.ClientSession(timeout=timeout) as session:
