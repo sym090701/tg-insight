@@ -35,6 +35,8 @@ languages later; proactive notifications wait until a language has been selected
 - `LLM_FALLBACK_MODEL` can contain comma-separated backup models. They are tried
   left to right for temporary primary-model connection, timeout, rate-limit, or
   server failures.
+- AI request logs record the operation, request ID, model attempts, timing,
+  result size, and fallback status without recording message content or secrets.
 - `/checkin` sends configurable plain-text daily check-ins through the authorized
   personal Telegram account. Each target has its own UTC+8 schedule, message, and
   on/off switch. New targets default to 00:30, then send after a persisted random
@@ -179,6 +181,7 @@ the Docker build context.
 - 摘要使用精确时间戳和消息年龄；旧消息不会被当作新消息重复报告，只有同一话题近期出现真实进展时才作为上下文。
 - `/content` 自动或手动标记成人内容的群组不会进入摘要，但消息仍保存在归档中。
 - `LLM_FALLBACK_MODEL` 可填写逗号分隔的备用模型；主模型临时连接、超时、限流或服务错误时按从左到右顺序尝试。
+- AI 请求日志会记录用途、请求 ID、模型尝试、耗时、结果大小和回退状态，不记录消息正文或凭据。
 - `/checkin` 使用已授权的 Telegram 个人账号发送每日签到。每个目标有独立的 UTC+8 时间、文本和开关；新目标默认 00:30，并随机延后 300-800ms。
 - 签到验证会识别可信 Bot 的成功回复、明确的 `签到`/`打卡` 回复，以及 `/qd`/`/checkin` 命令；普通成员消息和自己的发送命令不会被当作成功凭据。
 - AI 临时不可用时，签到建议、重大事件、话题分析、内容分类和摘要任务会按退避策略重试，之后写入 SQLite，模型恢复后再统一重试。`/retry` 可手动触发重试。

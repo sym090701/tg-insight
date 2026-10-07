@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import inspect
 import json
 import logging
 import re
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -28,6 +30,16 @@ SUMMARY_TIME_RULES = (
     "不能只复述最早消息。若只是重复旧结论或没有新增信息，应忽略。"
 )
 log = logging.getLogger("tg_insight.llm")
+_OPERATION_LABELS = {
+    "query_terms": "ask.query_terms",
+    "answer": "ask.answer",
+    "classify_content": "content.classify",
+    "detect_event": "event.detect",
+    "assess_checkin_suggestion": "checkin_suggestion.assess",
+    "_summarize_chat_batch": "digest.group",
+    "_merge_chat_partials": "digest.merge",
+    "_prioritize_group_digests": "digest.prioritize",
+}
 
 
 @dataclass(frozen=True)
@@ -79,10 +91,14 @@ class InsightLLM:
     async def _complete(self, messages: list[dict[str, str]], temperature: float):
         async with self._request_slots:
             models = _model_sequence(self.model, self.fallback_model)
+            request_id = uuid.uuid4().hex[:12]
+            operation = _operation_from_caller()
             started = time.monotonic()
             input_chars = sum(len(str(message.get("content", ""))) for message in messages)
             log.info(
-                "LLM request started models=%s messages=%d input_chars=%d temperature=%s",
+                "LLM request started request_id=%s operation=%s models=%s messages=%d input_chars=%d temperature=%s",
+                request_id,
+                operation,
                 ",".join(models),
                 len(messages),
                 input_chars,
@@ -96,7 +112,9 @@ class InsightLLM:
                         temperature=temperature,
                     )
                     log.info(
-                        "LLM request completed model=%s fallback=%s elapsed_ms=%d output_chars=%d",
+                        "LLM request completed request_id=%s operation=%s model=%s fallback=%s elapsed_ms=%d output_chars=%d",
+                        request_id,
+                        operation,
                         model,
                         index > 0,
                         (time.monotonic() - started) * 1000,
@@ -106,7 +124,9 @@ class InsightLLM:
                 except Exception as exc:
                     status = getattr(exc, "status_code", None)
                     log.warning(
-                        "LLM request failed model=%s fallback_available=%s error_type=%s status=%s elapsed_ms=%d",
+                        "LLM request failed request_id=%s operation=%s model=%s fallback_available=%s error_type=%s status=%s elapsed_ms=%d",
+                        request_id,
+                        operation,
                         model,
                         index + 1 < len(models) and _should_use_fallback(exc),
                         type(exc).__name__,
@@ -115,7 +135,12 @@ class InsightLLM:
                     )
                     if index + 1 == len(models) or not _should_use_fallback(exc):
                         raise
-                    log.warning("LLM model unavailable; trying next configured model=%s", models[index + 1])
+                    log.warning(
+                        "LLM model unavailable request_id=%s operation=%s; trying next configured model=%s",
+                        request_id,
+                        operation,
+                        models[index + 1],
+                    )
         raise RuntimeError("LLM request did not select a model")
 
     async def query_terms(self, question: str) -> list[str]:
@@ -615,6 +640,20 @@ def _model_sequence(primary: str, fallback: str | None) -> tuple[str, ...]:
     """Expand the configured primary/fallback values into a unique request order."""
     values = (primary, *(fallback or "").split(","))
     return tuple(dict.fromkeys(item.strip() for item in values if item.strip()))
+
+
+def _operation_from_caller() -> str:
+    """Map the immediate public LLM caller to a stable, non-content label."""
+    frame = inspect.currentframe()
+    try:
+        caller = (
+            frame.f_back.f_back.f_code.co_name
+            if frame and frame.f_back and frame.f_back.f_back
+            else "unknown"
+        )
+    finally:
+        del frame
+    return _OPERATION_LABELS.get(caller, caller or "unknown")
 
 
 def _response_content_length(response: object) -> int:

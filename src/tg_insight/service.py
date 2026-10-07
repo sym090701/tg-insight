@@ -2360,12 +2360,26 @@ class TelegramInsightService:
                     continue
 
                 try:
+                    log.info(
+                        "AI check-in suggestion started chat_id=%s message_id=%s deferred=%s attempt=%d",
+                        candidate.chat_id,
+                        candidate.message_id,
+                        deferred,
+                        attempt + 1,
+                    )
                     decision = await self.llm.assess_checkin_suggestion(
                         candidate.source_name,
                         candidate.source_sender,
                         candidate.source_time,
                         _redact_for_llm(candidate.source_text),
                         _redact_for_llm(candidate.bot_reply),
+                    )
+                    log.info(
+                        "AI check-in suggestion decided chat_id=%s message_id=%s should_suggest=%s confidence=%s",
+                        candidate.chat_id,
+                        candidate.message_id,
+                        decision.should_suggest,
+                        decision.confidence or "none",
                     )
                 except Exception as exc:
                     if not _is_retryable_checkin_ai_error(exc) and not _is_deferred_checkin_ai_error(exc):
@@ -2650,6 +2664,12 @@ class TelegramInsightService:
         attempt = initial_attempt
         while True:
             started = time.monotonic()
+            log.info(
+                "AI operation attempt kind=%s attempt=%d job_key=%s",
+                kind,
+                attempt + 1,
+                job_key or "auto",
+            )
             try:
                 result = await operation()
             except Exception as exc:
