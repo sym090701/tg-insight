@@ -47,8 +47,8 @@ def test_settings_parses_ordered_fallback_models() -> None:
 
 def test_settings_rejects_duplicate_ordered_fallback_model() -> None:
     env = valid_env()
-    env["LLM_FALLBACK_MODEL"] = "fallback,model"
-    with pytest.raises(ConfigError, match="LLM_FALLBACK_MODEL"):
+    env["LLM_FALLBACK_MODEL"] = "fallback,sol,fallback"
+    with pytest.raises(ConfigError, match="must not repeat a model"):
         Settings.from_env(env)
 
 

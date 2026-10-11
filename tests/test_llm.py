@@ -89,6 +89,47 @@ class EventLLMStub(InsightLLM):
 
 
 @pytest.mark.asyncio
+async def test_completion_tags_each_operation_with_a_stable_label() -> None:
+    from tg_insight.llm import _current_operation
+
+    seen: list[str] = []
+
+    class RecordingStub(EventLLMStub):
+        async def _complete(self, messages, temperature):
+            seen.append(_current_operation.get())
+            return await super()._complete(messages, temperature)
+
+    stub = RecordingStub('{"category":"general"}')
+    now = dt.datetime(2026, 8, 19, tzinfo=dt.timezone.utc)
+
+    await stub.classify_content([])
+    await stub.assess_checkin_suggestion("群组", "Alice", now, "/qd", "好的")
+    await stub.detect_event("群组", "普通消息", [], now, now)
+
+    assert seen == [
+        "content.classify",
+        "checkin_suggestion.assess",
+        "event.detect",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_operation_label_is_reset_after_each_request() -> None:
+    from tg_insight.llm import _current_operation
+
+    class FailingStub(EventLLMStub):
+        async def _complete(self, messages, temperature):
+            raise RuntimeError("boom")
+
+    stub = FailingStub("")
+
+    with pytest.raises(RuntimeError):
+        await stub.classify_content([])
+
+    assert _current_operation.get() == "unknown"
+
+
+@pytest.mark.asyncio
 async def test_event_detection_requires_a_structured_high_priority_decision() -> None:
     stub = EventLLMStub(
         '{"alert":true,"priority":"high","reason":"官方确认服务中断",'

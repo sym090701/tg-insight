@@ -154,8 +154,11 @@ class Settings:
                 or parsed.password
             ):
                 raise ConfigError("LLM_BASE_URL must be an HTTPS URL without credentials")
-        if len(self.llm_models) != 1 + len(_csv(self.llm_fallback_model or "")):
+        fallbacks = _csv(self.llm_fallback_model or "")
+        if any(model == self.llm_model for model in fallbacks):
             raise ConfigError("LLM_FALLBACK_MODEL must differ from LLM_MODEL")
+        if len(set(fallbacks)) != len(fallbacks):
+            raise ConfigError("LLM_FALLBACK_MODEL must not repeat a model")
         limits = (
             ("BACKFILL_DAYS", self.backfill_days, 0, 3_650),
             ("BACKFILL_MAX_MESSAGES", self.backfill_max_messages, 1, 100_000),

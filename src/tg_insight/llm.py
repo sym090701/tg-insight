@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import datetime as dt
-import inspect
 import json
 import logging
 import re
@@ -30,16 +30,9 @@ SUMMARY_TIME_RULES = (
     "不能只复述最早消息。若只是重复旧结论或没有新增信息，应忽略。"
 )
 log = logging.getLogger("tg_insight.llm")
-_OPERATION_LABELS = {
-    "query_terms": "ask.query_terms",
-    "answer": "ask.answer",
-    "classify_content": "content.classify",
-    "detect_event": "event.detect",
-    "assess_checkin_suggestion": "checkin_suggestion.assess",
-    "_summarize_chat_batch": "digest.group",
-    "_merge_chat_partials": "digest.merge",
-    "_prioritize_group_digests": "digest.prioritize",
-}
+_current_operation: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "tg_insight_llm_operation", default="unknown"
+)
 
 
 @dataclass(frozen=True)
@@ -88,11 +81,21 @@ class InsightLLM:
     def _language_instruction(self) -> str:
         return "Respond in English." if getattr(self, "output_language", "zh") == "en" else "Respond in Chinese."
 
+    async def _complete_operation(
+        self, operation: str, messages: list[dict[str, str]], temperature: float
+    ):
+        """Tag one request with a stable operation label for structured logs."""
+        token = _current_operation.set(operation)
+        try:
+            return await self._complete(messages, temperature)
+        finally:
+            _current_operation.reset(token)
+
     async def _complete(self, messages: list[dict[str, str]], temperature: float):
         async with self._request_slots:
             models = _model_sequence(self.model, self.fallback_model)
             request_id = uuid.uuid4().hex[:12]
-            operation = _operation_from_caller()
+            operation = _current_operation.get()
             started = time.monotonic()
             input_chars = sum(len(str(message.get("content", ""))) for message in messages)
             log.info(
@@ -136,15 +139,17 @@ class InsightLLM:
                     if index + 1 == len(models) or not _should_use_fallback(exc):
                         raise
                     log.warning(
-                        "LLM model unavailable request_id=%s operation=%s; trying next configured model=%s",
+                        "LLM request switching model request_id=%s operation=%s from=%s to=%s",
                         request_id,
                         operation,
+                        model,
                         models[index + 1],
                     )
         raise RuntimeError("LLM request did not select a model")
 
     async def query_terms(self, question: str) -> list[str]:
-        response = await self._complete(
+        response = await self._complete_operation(
+            "ask.query_terms",
             messages=[
                 {
                     "role": "system",
@@ -169,7 +174,8 @@ class InsightLLM:
         return _fallback_terms(question)
 
     async def classify_content(self, messages: Sequence[StoredMessage]) -> str:
-        response = await self._complete(
+        response = await self._complete_operation(
+            "content.classify",
             messages=[
                 {
                     "role": "system",
@@ -193,7 +199,8 @@ class InsightLLM:
     async def answer(self, question: str, messages: Sequence[StoredMessage]) -> Answer:
         sources = tuple(messages[:40])
         context = _records_jsonl(sources)
-        response = await self._complete(
+        response = await self._complete_operation(
+            "ask.answer",
             messages=[
                 {
                     "role": "system",
@@ -238,7 +245,8 @@ class InsightLLM:
     ) -> EventDecision:
         message_time = _utc_datetime(message_time)
         as_of = _utc_datetime(as_of)
-        response = await self._complete(
+        response = await self._complete_operation(
+            "event.detect",
             messages=[
                 {
                     "role": "system",
@@ -313,7 +321,8 @@ class InsightLLM:
         source_text: str,
         bot_reply: str,
     ) -> CheckinSuggestionDecision:
-        response = await self._complete(
+        response = await self._complete_operation(
+            "checkin_suggestion.assess",
             messages=[
                 {
                     "role": "system",
@@ -391,7 +400,8 @@ class InsightLLM:
         partials: Sequence[str],
         reference_time: dt.datetime,
     ) -> str:
-        response = await self._complete(
+        response = await self._complete_operation(
+            "digest.merge",
             messages=[
                 {
                     "role": "system",
@@ -427,7 +437,8 @@ class InsightLLM:
         day: dt.date,
         reference_time: dt.datetime,
     ) -> str:
-        response = await self._complete(
+        response = await self._complete_operation(
+            "digest.group",
             messages=[
                 {
                     "role": "system",
@@ -465,7 +476,8 @@ class InsightLLM:
         day: dt.date,
         reference_time: dt.datetime,
     ) -> str:
-        response = await self._complete(
+        response = await self._complete_operation(
+            "digest.prioritize",
             messages=[
                 {
                     "role": "system",
@@ -640,20 +652,6 @@ def _model_sequence(primary: str, fallback: str | None) -> tuple[str, ...]:
     """Expand the configured primary/fallback values into a unique request order."""
     values = (primary, *(fallback or "").split(","))
     return tuple(dict.fromkeys(item.strip() for item in values if item.strip()))
-
-
-def _operation_from_caller() -> str:
-    """Map the immediate public LLM caller to a stable, non-content label."""
-    frame = inspect.currentframe()
-    try:
-        caller = (
-            frame.f_back.f_back.f_code.co_name
-            if frame and frame.f_back and frame.f_back.f_back
-            else "unknown"
-        )
-    finally:
-        del frame
-    return _OPERATION_LABELS.get(caller, caller or "unknown")
 
 
 def _response_content_length(response: object) -> int:
