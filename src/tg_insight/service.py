@@ -436,13 +436,9 @@ class TelegramInsightService:
         await self.user.catch_up()
         await self.bot.catch_up()
 
-        await self._backfill()
-        await self._classify_sources(tuple(self.sources.values()))
-        self.archive.prune(self.settings.retention_days)
-        scheduler = asyncio.create_task(self._scheduler(), name="daily-digest")
-        reconciler = asyncio.create_task(
-            self._sync_reconciler(), name="telegram-reconciliation"
-        )
+        # Start the liveness heartbeat as soon as both clients are usable. Backfill
+        # and content classification can take longer than the health-check start
+        # period, so the service is live well before those finish.
         heartbeat = asyncio.create_task(
             self._heartbeat(), name="service-heartbeat"
         )
@@ -452,10 +448,15 @@ class TelegramInsightService:
         bot_runner = asyncio.create_task(
             self.bot.run_until_disconnected(), name="bot-client"
         )
+        startup = asyncio.create_task(self._startup_work(), name="service-startup")
+        scheduler = asyncio.create_task(self._scheduler(), name="daily-digest")
+        reconciler = asyncio.create_task(
+            self._sync_reconciler(), name="telegram-reconciliation"
+        )
         log.info("Service ready with %d source chats", len(self.sources))
         try:
             done, _ = await asyncio.wait(
-                (user_runner, bot_runner, scheduler, reconciler, heartbeat),
+                (user_runner, bot_runner, scheduler, reconciler, heartbeat, startup),
                 return_when=asyncio.FIRST_COMPLETED,
             )
             completed = next(iter(done))
@@ -466,7 +467,14 @@ class TelegramInsightService:
         finally:
             log.warning("Service stopping; cancelling background tasks")
             clear_health()
-            for task in (scheduler, reconciler, heartbeat, user_runner, bot_runner):
+            for task in (
+                scheduler,
+                reconciler,
+                heartbeat,
+                user_runner,
+                bot_runner,
+                startup,
+            ):
                 task.cancel()
             for task in self._backfill_tasks:
                 task.cancel()
@@ -481,7 +489,7 @@ class TelegramInsightService:
             await asyncio.gather(*self._alert_tasks, return_exceptions=True)
             await asyncio.gather(*self._checkin_suggestion_tasks, return_exceptions=True)
             await asyncio.gather(
-                scheduler, reconciler, heartbeat, user_runner, bot_runner,
+                scheduler, reconciler, heartbeat, user_runner, bot_runner, startup,
                 return_exceptions=True,
             )
             await self.user.disconnect()
@@ -746,6 +754,13 @@ class TelegramInsightService:
                 raise RuntimeError("Telegram client disconnected")
             mark_healthy()
             await asyncio.sleep(HEALTH_HEARTBEAT_INTERVAL_SECONDS)
+
+    async def _startup_work(self) -> None:
+        """Run slow archive warm-up without delaying liveness reporting."""
+        await self._backfill()
+        await self._classify_sources(tuple(self.sources.values()))
+        self.archive.prune(self.settings.retention_days)
+        log.info("Startup archive warm-up completed")
 
     async def _on_help(self, event: Any) -> None:
         if not await self._private_authorized(event):
