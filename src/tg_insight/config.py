@@ -23,6 +23,17 @@ def _int_csv(value: str) -> frozenset[int]:
         raise ConfigError("TG_ALLOWED_USER_IDS must contain numeric IDs") from exc
 
 
+def _boolean(value: str, name: str, default: bool) -> bool:
+    raw = value.strip().lower() if value is not None else ""
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise ConfigError(f"{name} must be a boolean")
+
+
 def parse_peer(value: str) -> int | str:
     value = value.strip()
     if value.lstrip("-").isdigit():
@@ -38,6 +49,7 @@ class Settings:
     source_chats: tuple[int | str, ...]
     summary_target: int | str
     allowed_user_ids: frozenset[int]
+    ai_enabled: bool
     llm_api_key: str
     llm_model: str
     llm_fallback_model: str | None
@@ -114,6 +126,7 @@ class Settings:
             source_chats=source_chats,
             summary_target=parse_peer(required("TG_SUMMARY_TARGET")),
             allowed_user_ids=allowed_user_ids,
+            ai_enabled=_boolean(values.get("AI_ENABLED", ""), "AI_ENABLED", True),
             llm_api_key=required("LLM_API_KEY"),
             llm_model=required("LLM_MODEL"),
             llm_fallback_model=values.get("LLM_FALLBACK_MODEL", "").strip() or None,

@@ -405,6 +405,9 @@ class TelegramInsightService:
         self._user_id: int | None = None
         self._require_language = False
 
+    def _ai_enabled(self) -> bool:
+        return bool(getattr(getattr(self, "settings", None), "ai_enabled", True))
+
     async def run(self) -> None:
         clear_health()
         self._require_language = True
@@ -449,6 +452,7 @@ class TelegramInsightService:
             self.bot.run_until_disconnected(), name="bot-client"
         )
         startup = asyncio.create_task(self._startup_work(), name="service-startup")
+        startup.add_done_callback(self._finish_startup_task)
         scheduler = asyncio.create_task(self._scheduler(), name="daily-digest")
         reconciler = asyncio.create_task(
             self._sync_reconciler(), name="telegram-reconciliation"
@@ -456,7 +460,7 @@ class TelegramInsightService:
         log.info("Service ready with %d source chats", len(self.sources))
         try:
             done, _ = await asyncio.wait(
-                (user_runner, bot_runner, scheduler, reconciler, heartbeat, startup),
+                (user_runner, bot_runner, scheduler, reconciler, heartbeat),
                 return_when=asyncio.FIRST_COMPLETED,
             )
             completed = next(iter(done))
@@ -600,12 +604,13 @@ class TelegramInsightService:
 
     async def _backfill_and_classify(self, sources: Sequence[SourceChat]) -> None:
         await self._backfill_sources(sources)
-        await self._classify_sources(sources)
+        if self._ai_enabled():
+            await self._classify_sources(sources)
 
     def _schedule_classification(
         self, sources: Sequence[SourceChat], force: bool = False
     ) -> None:
-        if not sources:
+        if not sources or not self._ai_enabled():
             return
         task = asyncio.create_task(
             self._classify_sources(sources, force=force), name="content-classification"
@@ -758,9 +763,18 @@ class TelegramInsightService:
     async def _startup_work(self) -> None:
         """Run slow archive warm-up without delaying liveness reporting."""
         await self._backfill()
-        await self._classify_sources(tuple(self.sources.values()))
+        if self._ai_enabled():
+            await self._classify_sources(tuple(self.sources.values()))
         self.archive.prune(self.settings.retention_days)
         log.info("Startup archive warm-up completed")
+
+    def _finish_startup_task(self, task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            return
+        try:
+            task.result()
+        except Exception:
+            log.exception("Startup archive warm-up failed")
 
     async def _on_help(self, event: Any) -> None:
         if not await self._private_authorized(event):
@@ -902,7 +916,8 @@ class TelegramInsightService:
             f"自动签到：{enabled_checkins}/{len(checkins)} 个群已开启\n"
             f"重大事件提醒：{'开启' if alert_enabled else '关闭'}\n"
             f"话题订阅：{len(self._topic_subscriptions())} 个\n"
-            f"AI 模型顺序：{' → '.join(model_order)}"
+            f"AI 功能：{'开启' if self._ai_enabled() else '已关闭'}\n"
+            + (f"AI 模型顺序：{' → '.join(model_order)}" if self._ai_enabled() else "AI 模型调用已停用")
         )
         await _send_long(event, text)
 
@@ -910,6 +925,9 @@ class TelegramInsightService:
         if not await self._private_authorized(event):
             return
         event = self._localized_event(event)
+        if not self._ai_enabled():
+            await event.reply("AI 功能已关闭，未触发 AI 重试。")
+            return
         checkin_status, checkin_count = await self._retry_deferred_checkin_suggestions(
             dt.datetime.now(ZoneInfo(self.settings.timezone)), force=True
         )
@@ -929,6 +947,9 @@ class TelegramInsightService:
         if not await self._private_authorized(event):
             return
         event = self._localized_event(event)
+        if not self._ai_enabled():
+            await event.reply("AI 功能已关闭，暂不生成摘要。")
+            return
         if not self.sources:
             await event.reply("暂无选择的归档群，使用 /groups 添加。")
             return
@@ -947,6 +968,9 @@ class TelegramInsightService:
         if not await self._private_authorized(event):
             return
         event = self._localized_event(event)
+        if not self._ai_enabled():
+            await event.reply("AI 功能已关闭，暂不进行内容分类。")
+            return
         await self._send_group_picker(event, mode="content", page=0)
 
     async def _on_checkin(self, event: Any) -> None:
@@ -1207,6 +1231,9 @@ class TelegramInsightService:
         if not await self._private_authorized(event):
             return
         event = self._localized_event(event)
+        if not self._ai_enabled():
+            await event.reply("AI 功能已关闭，暂不支持历史问答。")
+            return
         match = event.pattern_match
         question = match.group(1).strip() if match and match.group(1) else ""
         if not question:
@@ -1839,6 +1866,9 @@ class TelegramInsightService:
         await self._answer_question(event, event.raw_text.strip())
 
     async def _answer_question(self, event: Any, question: str) -> None:
+        if not self._ai_enabled():
+            await event.reply("AI 功能已关闭，暂不支持历史问答。")
+            return
         progress = await event.reply("正在检索历史消息...")
         try:
             answer = await self._answer_question_value(question)
@@ -2271,6 +2301,8 @@ class TelegramInsightService:
             waiter.set_result((status, text[:300]))
 
     async def _suggest_checkin_from_message(self, event: Any) -> None:
+        if not self._ai_enabled():
+            return
         chat_id = getattr(event, "chat_id", None)
         source = self.available_sources.get(chat_id)
         text = (getattr(event, "raw_text", "") or "").strip()
@@ -2331,6 +2363,8 @@ class TelegramInsightService:
         self, candidate_key: tuple[int, int], *, wait_for_bot_reply: bool = True, deferred: bool = False
     ) -> None:
         try:
+            if not self._ai_enabled():
+                return
             if wait_for_bot_reply:
                 await asyncio.sleep(CHECKIN_SUGGESTION_REPLY_WAIT_SECONDS)
             attempt = 0
@@ -2488,6 +2522,8 @@ class TelegramInsightService:
     async def _retry_deferred_checkin_suggestions(
         self, now: dt.datetime, *, force: bool = False
     ) -> tuple[bool | None, int]:
+        if not self._ai_enabled():
+            return None, 0
         status = await self._checkin_ai_status_available()
         last_status = getattr(self, "_checkin_ai_last_status", None)
         recovered = status is True and last_status is not True
@@ -2533,6 +2569,8 @@ class TelegramInsightService:
         return True, launched
 
     async def _retry_ai_jobs(self, now: dt.datetime, *, force: bool = False) -> tuple[bool | None, int]:
+        if not self._ai_enabled():
+            return None, 0
         status = await self._checkin_ai_status_available()
         last_status = getattr(self, "_ai_retry_last_status", None)
         recovered = status is True and last_status is not True
@@ -2676,6 +2714,8 @@ class TelegramInsightService:
         initial_attempt: int = 0,
     ) -> Any | None:
         """Retry a background AI operation, then persist it for /retry."""
+        if not self._ai_enabled():
+            return None
         attempt = initial_attempt
         while True:
             started = time.monotonic()
@@ -2839,6 +2879,8 @@ class TelegramInsightService:
         )
 
     async def _schedule_alert_analysis(self, event: Any) -> None:
+        if not self._ai_enabled():
+            return
         enabled, keywords = self._alert_config()
         subscriptions = self._topic_subscriptions()
         if not enabled and not subscriptions:
@@ -3108,6 +3150,8 @@ class TelegramInsightService:
     async def _classify_sources(
         self, sources: Sequence[SourceChat], force: bool = False
     ) -> None:
+        if not self._ai_enabled():
+            return
         today = dt.datetime.now(ZoneInfo(self.settings.timezone)).date()
         _, classifications = self._content_state()
         candidates = [
@@ -3169,7 +3213,8 @@ class TelegramInsightService:
         )
 
     async def _summary_source_ids(self) -> tuple[int, ...]:
-        await self._classify_sources(tuple(self.sources.values()))
+        if self._ai_enabled():
+            await self._classify_sources(tuple(self.sources.values()))
         overrides, classifications = self._content_state()
         return tuple(
             source.chat_id
@@ -3197,6 +3242,8 @@ class TelegramInsightService:
             retry_at = _state_datetime(self.archive.get_state("digest_retry_at"), zone)
             retry_ready = retry_at is None or now >= retry_at
             if (
+                self._ai_enabled()
+                and
                 due
                 and self._digest_enabled()
                 and self.sources
@@ -3260,6 +3307,9 @@ class TelegramInsightService:
         await self._send_digest_with_mode(target, advance_cursors=False)
 
     async def _send_digest_with_mode(self, target: int | str, *, advance_cursors: bool) -> None:
+        if not self._ai_enabled():
+            log.info("Skipping digest because AI is disabled")
+            return
         async with self._digest_lock:
             now = dt.datetime.now(dt.timezone.utc)
             source_ids = await self._summary_source_ids()

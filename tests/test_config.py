@@ -29,6 +29,20 @@ def test_settings_parse_required_fields() -> None:
     assert settings.archive_max_gb == 10
     assert settings.archive_max_bytes == 10 * 1024 * 1024 * 1024
     assert settings.llm_fallback_model is None
+    assert settings.ai_enabled is True
+
+
+def test_settings_can_disable_ai() -> None:
+    env = valid_env()
+    env["AI_ENABLED"] = "false"
+    assert Settings.from_env(env).ai_enabled is False
+
+
+def test_settings_rejects_invalid_ai_enabled() -> None:
+    env = valid_env()
+    env["AI_ENABLED"] = "maybe"
+    with pytest.raises(ConfigError, match="AI_ENABLED"):
+        Settings.from_env(env)
 
 
 def test_settings_parses_distinct_fallback_model() -> None:

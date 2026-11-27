@@ -95,6 +95,9 @@ languages later; proactive notifications wait until a language has been selected
 ## Setup
 
 1. Copy `.env.example` to `.env` and fill every required value.
+   Set `AI_ENABLED=false` to disable summaries, Q&A, content classification,
+   alerts, topic analysis, and AI-based check-in suggestions while keeping
+   Telegram archiving and scheduled check-ins active.
 2. Create the persistent directory with owner `10001:10001`.
 3. Build the image.
 4. Authorize the Telegram user session once.
@@ -192,6 +195,8 @@ the Docker build context.
 ### 部署
 
 1. 将 `.env.example` 复制为 `.env`，填写所有必填配置。
+   如需关闭 AI 功能，将 `AI_ENABLED=false` 写入 `.env`；归档和自动签到仍会运行，
+   摘要、问答、内容分类、提醒、话题分析和 AI 签到建议会停用。
 2. 创建持久化目录，并将所有者设为 `10001:10001`。
 3. 构建镜像，首次运行授权 Telegram 用户会话，然后启动服务。
 4. 和配置的 Bot 私聊一次，再通过 `/groups` 选择归档群组。只有 `TG_ALLOWED_USER_IDS` 中的用户 ID 可以使用管理功能。
