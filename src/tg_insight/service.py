@@ -408,6 +408,24 @@ class TelegramInsightService:
     def _ai_enabled(self) -> bool:
         return bool(getattr(getattr(self, "settings", None), "ai_enabled", True))
 
+    def _prune_ai_retry_state(self, now: dt.datetime) -> None:
+        """Expire persisted AI work even while provider calls are disabled."""
+        removed = 0
+        for saved in self.archive.deferred_checkin_suggestions():
+            if _checkin_suggestion_expired(
+                saved.source_time, max_age=CHECKIN_SUGGESTION_DEFERRED_MAX_AGE
+            ):
+                self.archive.delete_deferred_checkin_suggestion(
+                    saved.chat_id, saved.message_id
+                )
+                removed += 1
+        for job in self.archive.ai_retry_jobs():
+            if _checkin_suggestion_expired(job.created_at, max_age=AI_RETRY_MAX_AGE):
+                self.archive.delete_ai_retry_job(job.job_key)
+                removed += 1
+        if removed:
+            log.info("Expired persisted AI work removed count=%d", removed)
+
     async def run(self) -> None:
         clear_health()
         self._require_language = True
@@ -765,6 +783,8 @@ class TelegramInsightService:
         await self._backfill()
         if self._ai_enabled():
             await self._classify_sources(tuple(self.sources.values()))
+        else:
+            self._prune_ai_retry_state(dt.datetime.now(dt.timezone.utc))
         self.archive.prune(self.settings.retention_days)
         log.info("Startup archive warm-up completed")
 
@@ -2523,6 +2543,7 @@ class TelegramInsightService:
         self, now: dt.datetime, *, force: bool = False
     ) -> tuple[bool | None, int]:
         if not self._ai_enabled():
+            self._prune_ai_retry_state(now.astimezone(dt.timezone.utc))
             return None, 0
         status = await self._checkin_ai_status_available()
         last_status = getattr(self, "_checkin_ai_last_status", None)
@@ -2570,6 +2591,7 @@ class TelegramInsightService:
 
     async def _retry_ai_jobs(self, now: dt.datetime, *, force: bool = False) -> tuple[bool | None, int]:
         if not self._ai_enabled():
+            self._prune_ai_retry_state(now.astimezone(dt.timezone.utc))
             return None, 0
         status = await self._checkin_ai_status_available()
         last_status = getattr(self, "_ai_retry_last_status", None)

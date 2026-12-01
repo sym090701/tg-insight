@@ -35,7 +35,10 @@ def test_settings_parse_required_fields() -> None:
 def test_settings_can_disable_ai() -> None:
     env = valid_env()
     env["AI_ENABLED"] = "false"
+    env["LLM_API_KEY"] = ""
+    env["LLM_MODEL"] = ""
     assert Settings.from_env(env).ai_enabled is False
+    assert Settings.from_env(env).llm_models == ()
 
 
 def test_settings_rejects_invalid_ai_enabled() -> None:

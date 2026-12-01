@@ -77,7 +77,9 @@ class Settings:
     def llm_models(self) -> tuple[str, ...]:
         """Return the configured model order, including comma-separated fallbacks."""
         fallbacks = _csv(self.llm_fallback_model or "")
-        return tuple(dict.fromkeys((self.llm_model, *fallbacks)))
+        return tuple(
+            model for model in dict.fromkeys((self.llm_model, *fallbacks)) if model
+        )
 
     @property
     def bot_session(self) -> Path:
@@ -119,6 +121,14 @@ class Settings:
         if not allowed_user_ids:
             raise ConfigError("TG_ALLOWED_USER_IDS must not be empty")
 
+        ai_enabled = _boolean(values.get("AI_ENABLED", ""), "AI_ENABLED", True)
+        llm_api_key = values.get("LLM_API_KEY", "").strip()
+        llm_model = values.get("LLM_MODEL", "").strip()
+        if ai_enabled and not llm_api_key:
+            raise ConfigError("LLM_API_KEY is required when AI_ENABLED is true")
+        if ai_enabled and not llm_model:
+            raise ConfigError("LLM_MODEL is required when AI_ENABLED is true")
+
         settings = cls(
             api_id=api_id,
             api_hash=required("TG_API_HASH"),
@@ -126,9 +136,9 @@ class Settings:
             source_chats=source_chats,
             summary_target=parse_peer(required("TG_SUMMARY_TARGET")),
             allowed_user_ids=allowed_user_ids,
-            ai_enabled=_boolean(values.get("AI_ENABLED", ""), "AI_ENABLED", True),
-            llm_api_key=required("LLM_API_KEY"),
-            llm_model=required("LLM_MODEL"),
+            ai_enabled=ai_enabled,
+            llm_api_key=llm_api_key,
+            llm_model=llm_model,
             llm_fallback_model=values.get("LLM_FALLBACK_MODEL", "").strip() or None,
             llm_base_url=values.get("LLM_BASE_URL", "").strip() or None,
             data_dir=Path(values.get("DATA_DIR", "/data")),
