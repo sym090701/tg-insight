@@ -84,6 +84,10 @@ CHECKIN_SUGGESTION_DEFERRED_MAX_AGE = dt.timedelta(days=7)
 AI_RETRY_MAX_AGE = dt.timedelta(days=7)
 SYNC_RECONCILE_INTERVAL_SECONDS = 10 * 60
 SYNC_RECONCILE_MESSAGE_LIMIT = 200
+SYNC_RECONCILE_MAX_BACKOFF_SECONDS = 60 * 60
+SYNC_RECONCILE_TRANSIENT_ERROR_NAMES = frozenset(
+    {"PersistentTimestampOutdatedError", "FloodWaitError", "TimeoutError", "ServerError"}
+)
 HEALTH_HEARTBEAT_INTERVAL_SECONDS = 15
 CHECKIN_SUCCESS_KEYWORDS = (
     "签到成功",
@@ -402,6 +406,8 @@ class TelegramInsightService:
         self._checkin_ai_last_status: bool | None = None
         self._ai_retry_last_status: bool | None = None
         self._ai_retry_tasks: set[asyncio.Task[None]] = set()
+        self._sync_reconcile_failures: dict[int, int] = {}
+        self._sync_reconcile_retry_at: dict[int, float] = {}
         self._user_id: int | None = None
         self._require_language = False
 
@@ -749,7 +755,14 @@ class TelegramInsightService:
         while True:
             await asyncio.sleep(SYNC_RECONCILE_INTERVAL_SECONDS)
             scanned = inserted = updated = 0
+            now_monotonic = time.monotonic()
+            active_chat_ids = set(self.sources)
+            for chat_id in set(self._sync_reconcile_failures) - active_chat_ids:
+                self._sync_reconcile_failures.pop(chat_id, None)
+                self._sync_reconcile_retry_at.pop(chat_id, None)
             for source in tuple(self.sources.values()):
+                if now_monotonic < self._sync_reconcile_retry_at.get(source.chat_id, 0.0):
+                    continue
                 try:
                     async for message in self.user.iter_messages(
                         source.entity, limit=SYNC_RECONCILE_MESSAGE_LIMIT
@@ -758,10 +771,35 @@ class TelegramInsightService:
                         result = await self._store_telegram_message(source, message)
                         inserted += result is MessageWriteResult.INSERTED
                         updated += result is MessageWriteResult.UPDATED
+                    self._sync_reconcile_failures.pop(source.chat_id, None)
+                    self._sync_reconcile_retry_at.pop(source.chat_id, None)
                 except asyncio.CancelledError:
                     raise
-                except Exception:
-                    log.exception("Recent-message reconciliation failed for chat id=%s", source.chat_id)
+                except Exception as exc:
+                    failures = self._sync_reconcile_failures.get(source.chat_id, 0) + 1
+                    self._sync_reconcile_failures[source.chat_id] = failures
+                    delay = _sync_reconcile_backoff_seconds(failures)
+                    delay += random.uniform(0.0, min(60.0, delay * 0.2))
+                    self._sync_reconcile_retry_at[source.chat_id] = (
+                        now_monotonic + delay
+                    )
+                    if _is_transient_sync_error(exc):
+                        log.warning(
+                            "Recent-message reconciliation deferred chat_id=%s "
+                            "error_type=%s retry_in=%.0fs failure_count=%d",
+                            source.chat_id,
+                            type(exc).__name__,
+                            delay,
+                            failures,
+                        )
+                    else:
+                        log.exception(
+                            "Recent-message reconciliation failed for chat id=%s "
+                            "retry_in=%.0fs failure_count=%d",
+                            source.chat_id,
+                            delay,
+                            failures,
+                        )
             log.info(
                 "Reconciled recent messages scanned=%d inserted=%d updated=%d unchanged=%d",
                 scanned,
@@ -911,6 +949,9 @@ class TelegramInsightService:
         hour, minute = self._digest_schedule()
         checkins = self._checkin_configs()
         enabled_checkins = sum(config.enabled for config in checkins.values())
+        today = dt.datetime.now(ZoneInfo(self.settings.timezone))
+        checkin_counts = _checkin_today_counts(checkins, today.date().isoformat())
+        next_checkin = self._next_checkin_status(today)
         alert_enabled, _ = self._alert_config()
         schedule = f"{hour:02d}:{minute:02d}"
         names = (
@@ -934,6 +975,9 @@ class TelegramInsightService:
             f"每日推送：{'开启' if self._digest_enabled() else '已关闭'}\n"
             f"每日摘要：{schedule}（{self.settings.timezone}）\n"
             f"自动签到：{enabled_checkins}/{len(checkins)} 个群已开启\n"
+            f"今日签到：成功 {checkin_counts['verified']}，未验证 {checkin_counts['sent_unverified']}，"
+            f"失败 {checkin_counts['failed'] + checkin_counts['send_failed']}，待执行 {checkin_counts['pending']}\n"
+            f"下次签到：{next_checkin}\n"
             f"重大事件提醒：{'开启' if alert_enabled else '关闭'}\n"
             f"话题订阅：{len(self._topic_subscriptions())} 个\n"
             f"AI 功能：{'开启' if self._ai_enabled() else '已关闭'}\n"
@@ -3160,6 +3204,29 @@ class TelegramInsightService:
                 delays.append((scheduled_for - now).total_seconds())
         return min(30.0, *delays) if delays else 30.0
 
+    def _next_checkin_status(self, now: dt.datetime) -> str:
+        zone = ZoneInfo(self.settings.timezone)
+        today = now.date().isoformat()
+        candidates: list[tuple[dt.datetime, int]] = []
+        pending = False
+        for chat_id, config in self._checkin_configs().items():
+            if not config.enabled or config.last_success_day == today:
+                continue
+            pending = True
+            base = dt.datetime.combine(now.date(), dt.time(config.hour, config.minute), tzinfo=zone)
+            scheduled = _state_datetime(config.scheduled_for, zone)
+            if scheduled is not None and scheduled.date() == now.date():
+                candidates.append((max(scheduled, now), chat_id))
+            elif now < base:
+                candidates.append((base, chat_id))
+        if candidates:
+            scheduled, chat_id = min(candidates)
+            if scheduled <= now:
+                return f"{self._checkin_label(chat_id)}，即将执行"
+            minutes = max(1, int((scheduled - now).total_seconds() // 60))
+            return f"{self._checkin_label(chat_id)}，约 {minutes} 分钟后"
+        return "待明日" if pending else "今日已完成"
+
     async def _set_content_override(self, chat_id: int, value: str) -> None:
         async with self._content_lock:
             overrides, _ = self._content_state()
@@ -3641,6 +3708,41 @@ def _append_checkin_record(config: CheckinConfig, status: str, detail: str, now:
         unverified_streak=min(unverified_streak, 365),
         history=history,
     )
+
+
+def _checkin_today_counts(
+    configs: dict[int, CheckinConfig], day: str
+) -> dict[str, int]:
+    counts = {
+        "verified": 0,
+        "sent_unverified": 0,
+        "failed": 0,
+        "send_failed": 0,
+        "pending": 0,
+    }
+    for config in configs.values():
+        if not config.enabled:
+            continue
+        if config.attempt_day != day:
+            counts["pending"] += 1
+            continue
+        status = config.last_status if config.last_status in counts else "pending"
+        counts[status] += 1
+    return counts
+
+
+def _sync_reconcile_backoff_seconds(failure_count: int) -> float:
+    exponent = max(0, failure_count - 1)
+    return float(
+        min(
+            SYNC_RECONCILE_MAX_BACKOFF_SECONDS,
+            SYNC_RECONCILE_INTERVAL_SECONDS * (2**exponent),
+        )
+    )
+
+
+def _is_transient_sync_error(exc: Exception) -> bool:
+    return type(exc).__name__ in SYNC_RECONCILE_TRANSIENT_ERROR_NAMES
 
 
 def _checkin_verification_status(

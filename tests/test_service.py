@@ -43,6 +43,9 @@ from tg_insight.service import (
     _is_checkin_suggestion_candidate,
     _checkin_suggestion_retry_delay,
     _checkin_suggestion_expired,
+    _checkin_today_counts,
+    _is_transient_sync_error,
+    _sync_reconcile_backoff_seconds,
     _next_checkin_suggestion_midnight,
     _is_alert_candidate,
     _matching_alert_signals,
@@ -104,6 +107,30 @@ def test_digest_retry_delay_is_bounded() -> None:
     assert _digest_retry_delay(1) == dt.timedelta(minutes=5)
     assert _digest_retry_delay(3) == dt.timedelta(minutes=20)
     assert _digest_retry_delay(20) == dt.timedelta(minutes=60)
+
+
+def test_sync_reconcile_backoff_is_bounded_and_transient_errors_are_identified() -> None:
+    assert _sync_reconcile_backoff_seconds(1) == 600
+    assert _sync_reconcile_backoff_seconds(2) == 1200
+    assert _sync_reconcile_backoff_seconds(20) == 3600
+    assert _is_transient_sync_error(type("PersistentTimestampOutdatedError", (Exception,), {})())
+    assert not _is_transient_sync_error(ValueError("permanent"))
+
+
+def test_checkin_today_counts_only_enabled_targets() -> None:
+    configs = {
+        1: CheckinConfig(enabled=True, attempt_day="2026-12-01", last_status="verified"),
+        2: CheckinConfig(enabled=True, attempt_day="2026-12-01", last_status="sent_unverified"),
+        3: CheckinConfig(enabled=True),
+        4: CheckinConfig(enabled=False, attempt_day="2026-12-01", last_status="failed"),
+    }
+    assert _checkin_today_counts(configs, "2026-12-01") == {
+        "verified": 1,
+        "sent_unverified": 1,
+        "failed": 0,
+        "send_failed": 0,
+        "pending": 1,
+    }
 
 
 def test_scheduler_state_parsing_fails_closed() -> None:
