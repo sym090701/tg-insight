@@ -66,12 +66,18 @@ class InsightLLM:
         model: str,
         base_url: str | None = None,
         fallback_model: str | None = None,
+        *,
+        enabled: bool = True,
     ):
-        self.client = AsyncOpenAI(
-            api_key=api_key,
-            base_url=base_url,
-            timeout=60.0,
-            max_retries=1,
+        self.client = (
+            AsyncOpenAI(
+                api_key=api_key,
+                base_url=base_url,
+                timeout=60.0,
+                max_retries=1,
+            )
+            if enabled
+            else None
         )
         self.model = model
         self.fallback_model = fallback_model or None
@@ -92,6 +98,8 @@ class InsightLLM:
             _current_operation.reset(token)
 
     async def _complete(self, messages: list[dict[str, str]], temperature: float):
+        if self.client is None:
+            raise RuntimeError("AI functionality is disabled")
         async with self._request_slots:
             models = _model_sequence(self.model, self.fallback_model)
             request_id = uuid.uuid4().hex[:12]

@@ -369,6 +369,7 @@ class TelegramInsightService:
             settings.llm_model,
             settings.llm_base_url,
             settings.llm_fallback_model,
+            enabled=settings.ai_enabled,
         )
         self.user = TelegramClient(
             str(settings.user_session), settings.api_id, settings.api_hash

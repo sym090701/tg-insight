@@ -35,6 +35,18 @@ def sample(text: str = "hello") -> StoredMessage:
     )
 
 
+@pytest.mark.asyncio
+async def test_disabled_ai_does_not_construct_or_use_client(monkeypatch) -> None:
+    def unexpected_client(**kwargs):
+        raise AssertionError("Disabled AI must not construct a client")
+
+    monkeypatch.setattr(llm_module, "AsyncOpenAI", unexpected_client)
+    llm = InsightLLM("", "", enabled=False)
+    assert llm.client is None
+    with pytest.raises(RuntimeError, match="AI functionality is disabled"):
+        await llm._complete([], 0)
+
+
 def test_render_answer_includes_source_link() -> None:
     rendered = render_answer(Answer("Grounded [S1]", (sample(),)))
     assert "Grounded [S1]" in rendered

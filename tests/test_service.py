@@ -6,7 +6,9 @@ from types import SimpleNamespace
 import pytest
 from zoneinfo import ZoneInfo
 
+from tg_insight.config import Settings
 from tg_insight.database import DeferredCheckinSuggestion
+import tg_insight.service as service_module
 from tg_insight.service import (
     ALERT_TOPIC_COOLDOWN,
     AlertRecord,
@@ -66,6 +68,25 @@ def test_split_message_preserves_content() -> None:
     chunks = split_message(source, limit=1000)
     assert all(len(chunk) <= 1000 for chunk in chunks)
     assert "".join(chunks).replace("\n", "") == source.replace("\n", "")
+
+
+def test_service_constructs_with_ai_disabled_and_no_llm_credentials(monkeypatch, tmp_path) -> None:
+    env = {
+        "TG_API_ID": "12345",
+        "TG_API_HASH": "hash",
+        "TG_BOT_TOKEN": "123:token",
+        "TG_SUMMARY_TARGET": "42",
+        "TG_ALLOWED_USER_IDS": "42",
+        "DATA_DIR": str(tmp_path),
+        "AI_ENABLED": "false",
+        "LLM_API_KEY": "",
+        "LLM_MODEL": "",
+    }
+    monkeypatch.setattr(service_module, "TelegramClient", lambda *args, **kwargs: object())
+
+    service = TelegramInsightService(Settings.from_env(env))
+
+    assert service.llm.client is None
 
 
 def test_split_message_leaves_short_text_alone() -> None:
