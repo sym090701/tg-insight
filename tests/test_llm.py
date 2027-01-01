@@ -47,6 +47,27 @@ async def test_disabled_ai_does_not_construct_or_use_client(monkeypatch) -> None
         await llm._complete([], 0)
 
 
+@pytest.mark.asyncio
+async def test_completion_sets_output_limit_and_client_timeout(monkeypatch) -> None:
+    seen = {}
+
+    async def create(**kwargs):
+        seen["request"] = kwargs
+        return SimpleNamespace(choices=[])
+
+    def client(**kwargs):
+        seen["client"] = kwargs
+        return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+    monkeypatch.setattr(llm_module, "AsyncOpenAI", client)
+    llm = InsightLLM("test-key", "test-model", "https://example.com/v1")
+    await llm._complete([{"role": "user", "content": "test"}], 0.2)
+    assert seen["request"]["max_tokens"] == 2048
+    assert seen["client"]["timeout"] == 60.0
+    assert seen["client"]["max_retries"] == 1
+    assert seen["client"]["default_headers"]["User-Agent"].startswith("tg-insight/")
+
+
 def test_render_answer_includes_source_link() -> None:
     rendered = render_answer(Answer("Grounded [S1]", (sample(),)))
     assert "Grounded [S1]" in rendered
@@ -212,7 +233,7 @@ class FallbackCompletions:
     def __init__(self) -> None:
         self.models: list[str] = []
 
-    async def create(self, *, model, messages, temperature):
+    async def create(self, *, model, messages, temperature, max_tokens):
         self.models.append(model)
         if model == "primary":
             raise ConnectionError("primary offline")
@@ -245,7 +266,7 @@ def test_completion_tries_ordered_fallback_models(monkeypatch) -> None:
     llm._request_slots = asyncio.Semaphore(1)
     monkeypatch.setattr(llm_module, "_should_use_fallback", lambda exc: isinstance(exc, ConnectionError))
 
-    async def fail_until_last(*, model, messages, temperature):
+    async def fail_until_last(*, model, messages, temperature, max_tokens):
         completions.models.append(model)
         if model != "gpt-6.1-sol":
             raise ConnectionError("offline")

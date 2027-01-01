@@ -75,6 +75,7 @@ class InsightLLM:
                 base_url=base_url,
                 timeout=60.0,
                 max_retries=1,
+                default_headers={"User-Agent": "tg-insight/0.1.48"},
             )
             if enabled
             else None
@@ -121,6 +122,7 @@ class InsightLLM:
                         model=model,
                         messages=messages,
                         temperature=temperature,
+                        max_tokens=2048,
                     )
                     log.info(
                         "LLM request completed request_id=%s operation=%s model=%s fallback=%s elapsed_ms=%d output_chars=%d",
